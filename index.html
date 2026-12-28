@@ -1,0 +1,573 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music Motion</title>
+<style>
+  :root { --paper: #15191b; --ink: #e2dfda; --faint: #3c4245; }
+  html, body { margin: 0; height: 100%; background: var(--paper); color: var(--ink);
+    font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow: hidden; }
+  #stage { position: fixed; inset: 0 0 190px 0; }
+  #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #panel { position: fixed; left: 0; right: 0; bottom: 0; height: 190px; border-top: 1px solid var(--faint); }
+  #panel canvas { width: 100%; height: 100%; display: block; }
+  #start { position: fixed; inset: 0; display: grid; place-items: center; background: transparent;
+    border: 0; font: inherit; font-size: 14px; color: var(--ink); cursor: pointer; }
+  #rec { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 2; font: inherit;
+    background: var(--paper); color: var(--ink); border: 1px solid var(--ink); padding: 5px 12px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="hud"></canvas></div>
+<div id="panel"><canvas id="lanes"></canvas></div>
+<button id="start">loading…</button>
+<button id="rec">↓ export video</button>
+<audio id="audio"></audio>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from "three";
+
+const data = await (await fetch("analysis.json")).json();
+const audio = document.getElementById("audio");
+// load as a blob so seeking works even on servers without Range support (python -m http.server)
+audio.src = URL.createObjectURL(await (await fetch(data.audio)).blob());
+
+const TAU = Math.PI * 2, DEG = Math.PI / 180;
+const rnd = (() => { let s = 7; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
+
+// ---------- spokes: every shape is up to S dotted segments (P0 → P1), optionally with an arrowhead ----------
+const S = 128;             // spokes
+const K = 200;             // stipple dots per spoke
+const A = 12;              // dots per arrowhead wing
+const B = 14;              // dots in the round tail mark (start of each arrow)
+const PER = K + 2 * A + B, NDOTS = S * PER;
+// bit-reversed order so any prefix of spokes is spread evenly around the circle (128 → 4 spokes in a break)
+const rank = Array.from({ length: S }, (_, i) => parseInt(i.toString(2).padStart(7, "0").split("").reverse().join(""), 2));
+const spokeRand = Array.from({ length: S }, () => [rnd(), rnd(), rnd(), rnd()]);
+
+const v3 = (x, y, z) => [x, y, z];
+const radial = (a, r, y = 0) => v3(Math.cos(a) * r, y, Math.sin(a) * r);
+// shape(i) → [P0, P1, arrow 0..1]
+const SHAPES = {
+  ring(i) { const a = i / S * TAU; return [radial(a, 1.5), radial(a, 2.5), 1]; },
+  spiral(i) { const a = i / S * TAU; return [radial(a, 1.25), radial(a + 0.22, 7), 0]; }, // dense field round an empty eye
+  fan(i) { const a = (12 + i / (S - 1) * 156) * DEG, d = v3(Math.cos(a), Math.sin(a) * 0.82, -Math.sin(a) * 0.57);
+    return [d.map(c => c * 0.6), d.map(c => c * 3.1), 0]; },
+  tower(i) { const a = i / S * TAU; return [radial(a, 1.9, -1.6), radial(a, 1.9, 1.8), 0]; },
+  burst(i) { const [r1, r2, r3] = spokeRand[i], th = r1 * TAU, ph = Math.acos(2 * r2 - 1);
+    const d = v3(Math.sin(ph) * Math.cos(th), Math.cos(ph) * 0.8, Math.sin(ph) * Math.sin(th));
+    return [d.map(c => c * 0.5), d.map(c => c * (1.6 + r3 * 2.4)), 0]; },
+  crown(i) { const a = i / S * TAU, l = i % 2 ? 2.3 : 1.2, c = Math.cos(62 * DEG), s = Math.sin(62 * DEG);
+    const p = radial(a, 1.4); return [p, [p[0] + Math.cos(a) * c * l, s * l, p[2] + Math.sin(a) * c * l], 0]; },
+  string(i) { const a = i / S * TAU; return [radial(a, 3.4), radial(a * 3 + Math.PI / S, 3.4), 0]; },
+};
+// how many spokes each shape uses (the rest retract), and the camera elevation it reads best at
+const SHAPE_COUNT = { ring: 56, spiral: 128, fan: 96, tower: 96, burst: 72, crown: 64, string: 128 };
+const SHAPE_EL = { ring: 78, spiral: 55, fan: 28, tower: 22, burst: 50, crown: 26, string: 62 };
+const shapeEnds = {};
+for (const [name, fn] of Object.entries(SHAPES)) shapeEnds[name] = Array.from({ length: S }, (_, i) => fn(i));
+
+// per-dot constants: base position along the spoke (it flows outward over time), flow speed, lateral jitter
+const along = new Float32Array(S * K), flowRate = new Float32Array(S * K), jx = new Float32Array(S * K), jy = new Float32Array(S * K);
+for (let n = 0; n < S * K; n++) { along[n] = rnd(); flowRate[n] = 0.5 + rnd(); jx[n] = rnd() - 0.5; jy[n] = rnd() - 0.5; }
+// every dot also has its own departure time for shape changes (sweeping round the circle, plus randomness)
+// and its own direction to fly when a big kick blows the field apart
+const delay = new Float32Array(NDOTS), sdir = new Float32Array(NDOTS * 3);
+for (let n = 0; n < NDOTS; n++) {
+  delay[n] = Math.floor(n / PER) / S * 0.25 + rnd() * 0.4;
+  const th = rnd() * TAU, ph = Math.acos(2 * rnd() - 1), r = 0.3 + rnd();
+  sdir.set([Math.sin(ph) * Math.cos(th) * r, Math.cos(ph) * r * 0.5, Math.sin(ph) * Math.sin(th) * r], n * 3);
+}
+
+// ---------- scene: dots add "darkness" into a float buffer, shown as graphite on paper ----------
+const stage = document.getElementById("stage");
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.autoClear = false;
+stage.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 100); // flat projection, like a technical drawing
+const inkMat = opacity => new THREE.PointsMaterial({ color: 0xffffff, size: 1.2, sizeAttenuation: false, transparent: true, opacity,
+  blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+
+const geo = new THREE.BufferGeometry();
+const pos = new Float32Array(S * PER * 3);
+geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+const spokeMat = inkMat(0.45);
+const group = new THREE.Group();
+group.add(new THREE.Points(geo, spokeMat));
+scene.add(group);
+
+// faint dotted horizon circle, fixed in the world so the camera orbit reads as an ellipse
+const horizon = new Float32Array(240 * 3);
+for (let i = 0; i < 240; i++) horizon.set(radial(i / 240 * TAU, 4.9), i * 3);
+const hgeo = new THREE.BufferGeometry(); hgeo.setAttribute("position", new THREE.BufferAttribute(horizon, 3));
+const horizonMat = inkMat(0.2);
+scene.add(new THREE.Points(hgeo, horizonMat));
+
+const dark = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quad = mat => { const s = new THREE.Scene(); s.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat)); return s; };
+const showScene = quad(new THREE.ShaderMaterial({
+  uniforms: { tDark: { value: dark.texture } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`,
+  fragmentShader: `uniform sampler2D tDark; varying vec2 vUv;
+    void main() {
+      float d = 1. - exp(-texture2D(tDark, vUv).r * 1.4);
+      // charcoal ground; sparse dots read gold, where they pile up they burn to warm white
+      vec3 bg = vec3(.082, .098, .106), gold = vec3(.83, .64, .30), white = vec3(.886, .875, .855);
+      vec3 col = mix(bg, gold, smoothstep(0., .35, d));
+      gl_FragColor = vec4(mix(col, white, smoothstep(.45, .95, d)), 1.);
+    }`,
+  depthTest: false, depthWrite: false,
+}));
+function clearInk() { renderer.setRenderTarget(dark); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.setRenderTarget(null); }
+
+const hud = document.getElementById("hud"), lanes = document.getElementById("lanes");
+let ui = devicePixelRatio; // HUD scale; export bumps it to fit 1080px wide
+function sizeTo(w, h, lanesH, pr) {
+  renderer.setPixelRatio(pr); renderer.setSize(w, h, false);
+  dark.setSize(Math.round(w * pr), Math.round(h * pr)); clearInk();
+  hud.width = w * pr; hud.height = h * pr;
+  lanes.width = w * pr; lanes.height = lanesH * pr;
+  camera.userData.aspect = w / h;
+  spokeMat.size = horizonMat.size = 1.0 * ui;
+}
+const resize = () => sizeTo(stage.clientWidth, stage.clientHeight, lanes.clientHeight, devicePixelRatio);
+addEventListener("resize", () => !exporting && resize()); resize();
+
+// ---------- audio features ----------
+const envAt = (name, t) => data.env[name][Math.min(data.env[name].length - 1, Math.floor(t * data.fps))] ?? 0;
+// the beat grid as a hit track: every beat fires "clock", downbeats (bar lines) fire it harder
+const barSet = new Set(data.bars ?? []);
+data.hits.beat = (data.beats ?? []).map(b => [b, barSet.has(b) ? 1 : 0.5]);
+// shape changes land where the music turns: each section moves to the bar line within ±2 bars of its time
+// where the loudness changes most (hand-edited times too). Phrases aren't always 4 bars, so no fixed grid.
+if (data.bars?.length) {
+  const E = data.env.energy ?? data.env.bass, loud = t => E[Math.min(E.length - 1, Math.max(0, Math.floor(t * data.fps)))];
+  const jump = t => Math.abs([0.25, 0.5, 1, 1.5].reduce((a, d) => a + loud(t + d) - loud(t - d), 0));
+  const barLen = 240 / data.tempo;
+  let prev = 0;
+  for (const s of data.sections) if (s.t > 0) {
+    const near = data.bars.filter(b => b > prev + barLen && Math.abs(b - s.t) <= 2 * barLen + 0.01); // in order, a bar apart
+    if (near.length) s.t = near.reduce((a, b) => (jump(b) > jump(a) ? b : a));
+    prev = s.t;
+  }
+}
+const barAt = t => { const b = data.beats ?? []; let i = 0; while (i < b.length && b[i] <= t) i++; return i / 4; }; // bars elapsed (4/4)
+const hitPtr = { kick: 0, snare: 0, hats: 0, beat: 0 };
+function hitsSince(name, t, lastT) {
+  const h = data.hits[name];
+  if (t < lastT) hitPtr[name] = h.findIndex(([ht]) => ht > t), hitPtr[name] < 0 && (hitPtr[name] = h.length); // seek back
+  const fired = [];
+  while (hitPtr[name] < h.length && h[hitPtr[name]][0] <= t) fired.push(h[hitPtr[name]++][1]);
+  return fired;
+}
+const sectionAt = t => data.sections.reduce((cur, s) => (s.t <= t ? s : cur), data.sections[0]);
+
+// ---------- motion helpers ----------
+// damped spring, sub-stepped so it behaves the same at any frame rate (and identically in export)
+const sp = x => ({ x, v: 0 });
+function spring(s, target, k, c, dt) {
+  const n = Math.ceil(dt * 240), h = dt / Math.max(1, n);
+  for (let i = 0; i < n; i++) { s.v += (k * (target - s.x) - c * s.v) * h; s.x += s.v * h; }
+  return s.x;
+}
+const smoother = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * u * (u * (u * 6 - 15) + 10); };
+const ease = x => (x <= 0 ? 0 : x >= 1 ? 1 : x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2);
+
+// ---------- motion state ----------
+const PARK = 1e5; // retracted dots live off-screen
+const MORPH = 0.7; // seconds each dot takes to fly to its new place
+let lastT = 0, exporting = false, section = null, sinceMorph = 10, flowPhase = 0;
+let az = 0, el = 82, azTarget = 0, rotY = 0, tickTarget = 0, flipTarget = 0, lastFlip = -10;
+let breath = 0, scatter = 0, act = 0, energy = 0, density = 1, bassCam = 0, lift = 0, hatAct = 0, energyCam = 0;
+const camAz = sp(0), camEl = sp(82), camZoom = sp(5.6), tick = sp(0), flip = sp(0);
+const flash = { kick: 0, snare: 0, hats: 0, beat: 0 };
+const vis = Array.from({ length: S }, () => sp(1));
+const FIRST = data.sections[0].shape;
+let ends = shapeEnds[FIRST], count = SHAPE_COUNT[FIRST];
+// per-spoke beat reactions (Ring and Spiral): length punch and radial shift, plus a global twist and eye pulse
+const punch = Array.from({ length: S }, () => sp(0)), shift = Array.from({ length: S }, () => sp(0));
+const twist = sp(0), eye = sp(0), swell = sp(0);
+// how each shape answers the drums:
+//   kick  punch = every spoke shoots out · eye = the empty centre punches open · swell = the whole circle breathes out
+//   snare split = alternate spokes jump out/in · twist = the shape wrenches round one way, then the other
+//   hats  a single spoke fires, walking round the circle one hat at a time
+const REACTS = {
+  ring:   { kick: "punch", kickAmt: 7, snare: "split" },
+  spiral: { kick: "eye",   kickAmt: 4, snare: "twist" },
+  fan:    { kick: "punch", kickAmt: 4, snare: "twist" },
+  tower:  { kick: "punch", kickAmt: 3, snare: "split" },
+  burst:  { kick: "punch", kickAmt: 5, snare: "twist" },
+  crown:  { kick: "punch", kickAmt: 5, snare: "split" },
+  string: { kick: "swell", kickAmt: 3, snare: "twist" },
+};
+let chase = 0, snareSide = 1, lastScatter = -10, lastSnare = -10;
+const target = new Float32Array(NDOTS * 3), from = new Float32Array(NDOTS * 3);
+
+function resetState() {
+  lastT = Infinity; section = null; sinceMorph = 10; flowPhase = 0;
+  az = azTarget = rotY = tickTarget = flipTarget = 0; el = 82; lastFlip = -10;
+  breath = scatter = act = energy = bassCam = lift = hatAct = energyCam = 0; density = 1;
+  for (const [s, x] of [[camAz, 0], [camEl, 82], [camZoom, 5.6], [tick, 0], [flip, 0]]) Object.assign(s, sp(x));
+  for (const k in flash) flash[k] = 0;
+  for (const s of vis) Object.assign(s, sp(1));
+  ends = shapeEnds[FIRST]; count = SHAPE_COUNT[FIRST];
+  for (const s of [...punch, ...shift, twist, eye, swell]) Object.assign(s, sp(0));
+  chase = 0; snareSide = 1; lastScatter = lastSnare = -10;
+  clearInk();
+}
+
+// advance the whole scene to time t and draw it (used live and by export)
+function step(t, dt) {
+  const bass = envAt("bass", t), vocal = envAt("vocal", t), keys = envAt("keys", t);
+
+  // section change → the shape dissolves: every dot flies from where it is now to its place in the next shape
+  const sec = sectionAt(t);
+  if (sec !== section) {
+    if (section) { from.set(pos); sinceMorph = 0; azTarget += Math.PI / 6; }
+    section = sec; ends = shapeEnds[sec.shape]; count = SHAPE_COUNT[sec.shape];
+  }
+  sinceMorph += dt; // own clock, so a morph finishes even while paused
+
+  // drums: kick → breath (a strong one blows the dots apart, then they pull back into lines);
+  // snare → flip (rare, big hits only); hats → tick (a small clock step)
+  const kicks = hitsSince("kick", t, lastT), snares = hitsSince("snare", t, lastT), hats = hitsSince("hats", t, lastT);
+  for (const s of kicks) { breath = Math.max(breath, s); flash.kick = 1; if (s > 0.85 && section?.shape !== "ring" && t - lastScatter > 1) scatter = Math.max(scatter, (s - 0.6) * 1.1), lastScatter = t; } // Ring stays crisp
+  for (const s of snares) { flash.snare = 1; if (s > 0.9 && t - lastFlip > 8) flipTarget += Math.PI, lastFlip = t; }
+  for (const _ of hats) flash.hats = 1;
+  // beat → clock: the shape steps round on every beat, a bigger step on each bar line
+  for (const s of hitsSince("beat", t, lastT)) { tickTarget += (TAU / S) * (s === 1 ? 4 : 2); flash.beat = 1; }
+  hatAct = (hatAct + hats.length) * Math.exp(-dt * 2); // ≈ half the hi-hats per second
+  act = (act + kicks.length + snares.length + hats.length) * Math.exp(-dt * 1.2);
+  breath *= Math.exp(-dt * 6);
+  scatter *= Math.exp(-dt * 4);
+  for (const k in flash) flash[k] *= Math.exp(-dt * 6);
+  spring(tick, tickTarget, 200, 26, dt);
+  spring(flip, flipTarget, 12, 6, dt);
+
+  // every shape answers the beat (crisp springs that overshoot and settle), each in its own way — see REACTS
+  const rx = REACTS[section?.shape];
+  if (rx) {
+    const visible = []; for (let i = 0; i < S; i++) if (vis[i].x > 0.5) visible.push(i);
+    for (const s of kicks) {
+      if (rx.kick === "swell") swell.v += s * 1.2;
+      else for (const i of visible) punch[i].v += s * rx.kickAmt;
+      if (rx.kick === "eye") eye.v += s * 5;
+    }
+    for (const s of snares) {
+      if (s < 0.9 || t - lastSnare < 0.45) continue; // only the strong ones, so the shape gets to settle
+      lastSnare = t; snareSide = -snareSide;
+      if (rx.snare === "twist") twist.v += s * 1.6 * snareSide;
+      else visible.forEach((i, k) => { shift[i].v += s * 5 * (k % 2 ? 1 : -1) * snareSide; });
+    }
+    for (const s of hats) if (visible.length) { chase = (chase + 1) % visible.length; punch[visible[chase]].v += (6 + s * 6) * Math.min(1, rx.kickAmt / 5); }
+  }
+  for (let i = 0; i < S; i++) { spring(punch[i], 0, 170, 13, dt); spring(shift[i], 0, 120, 11, dt); }
+  spring(twist, 0, 40, 7, dt);
+  spring(eye, 0, 90, 10, dt);
+  spring(swell, 0, 90, 10, dt);
+
+  energy += (Math.min(1, bass * 0.6 + act * 0.06 + keys * 0.2) - energy) * Math.min(1, dt * 2);
+  density += (Math.min(1, Math.max(0.06, bass * 0.9 + act * 0.12)) - density) * Math.min(1, dt * 2);
+  const shown = Math.max(4, Math.round(density * count));
+  for (let i = 0; i < S; i++) spring(vis[i], rank[i] < shown ? 1 : 0, 40, 11, dt);
+  lift += (vocal - lift) * Math.min(1, dt * 3);
+  flowPhase += dt * (0.03 + energy * 0.25);
+
+  // keys → a slow, steady spin
+  rotY += dt * (0.02 + keys * 0.15);
+  group.rotation.set(flip.x, rotY + tick.x, 0);
+
+  writeTargets();
+  const morphing = sinceMorph < 0.65 + MORPH;
+  for (let n = 0; n < NDOTS; n++) {
+    const o = n * 3;
+    if (target[o] === PARK) { pos[o] = pos[o + 1] = pos[o + 2] = PARK; continue; }
+    let x = target[o], y = target[o + 1], z = target[o + 2];
+    if (morphing && from[o] !== PARK) {
+      const e = ease((sinceMorph - delay[n]) / MORPH);
+      x = from[o] + (x - from[o]) * e; y = from[o + 1] + (y - from[o + 1]) * e; z = from[o + 2] + (z - from[o + 2]) * e;
+    }
+    if (scatter > 0.002) { x += sdir[o] * scatter; y += sdir[o + 1] * scatter; z += sdir[o + 2] * scatter; }
+    pos[o] = x; pos[o + 1] = y; pos[o + 2] = z;
+  }
+  geo.attributes.position.needsUpdate = true;
+
+  // hi-hats → orbit: the camera circles at 3°/s, up to 15°/s when the hats are busy
+  // energy → height: quiet = lower, full mix = higher, around each shape's own best angle; everything glides
+  bassCam += (bass - bassCam) * Math.min(1, dt * 1.2);
+  energyCam += (envAt("energy", t) - energyCam) * Math.min(1, dt * 0.8);
+  const H = Math.min(1, hatAct / 4), lift01 = smoother(0.2, 0.7, energyCam);
+  azTarget += dt * (3 + 12 * H) * DEG;
+  az = spring(camAz, azTarget, 2.5, 3, dt);
+  el = spring(camEl, Math.min(86, Math.max(8, (SHAPE_EL[section.shape] ?? 60) - 15 + 30 * lift01)), 1.5, 2.4, dt);
+  const h = spring(camZoom, 5.6 - bassCam * 0.6, 4, 4, dt), asp = camera.userData.aspect;
+  Object.assign(camera, { left: -h * asp, right: h * asp, top: h, bottom: -h });
+  camera.updateProjectionMatrix();
+  camera.position.set(Math.cos(az) * Math.cos(el * DEG) * 30, Math.sin(el * DEG) * 30, Math.sin(az) * Math.cos(el * DEG) * 30);
+  camera.lookAt(0, 0, 0);
+
+  // ink: clear, add this frame's dots (overlaps darken like graphite), show it on paper
+  renderer.setRenderTarget(dark);
+  renderer.setClearColor(0x000000, 1); renderer.clear();
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(showScene, quadCam);
+  drawHud(t);
+  drawLanes(t);
+  lastT = t;
+}
+
+// where every dot of the current shape should be right now (before morph blending and scatter)
+function writeTargets() {
+  const up = [0, 1, 0];
+  for (let i = 0; i < S; i++) {
+    const [q0, q1, arrow] = ends[i], v = Math.max(0, vis[i].x);
+    const rl = Math.hypot(q0[0], q0[2]) || 1, out = (shift[i].x + eye.x) / rl, ca = Math.cos(twist.x), sa = Math.sin(twist.x);
+    const sw = 1 + swell.x;
+    const p0 = [q0[0] * (1 + out) * sw, q0[1], q0[2] * (1 + out) * sw];
+    const p1 = [(q1[0] * ca - q1[2] * sa + q0[0] * out) * sw, q1[1], (q1[0] * sa + q1[2] * ca + q0[2] * out) * sw];
+    let o = i * PER * 3;
+    if (v < 0.01) { target.fill(PARK, o, o + PER * 3); continue; }
+    const d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+    const L = Math.hypot(...d) || 1e-6;
+    d[1] += lift * L * 0.45; // vocal lift tilts the spoke upward
+    const len = v * (1 + breath * 0.12 + Math.max(-0.6, punch[i].x));
+    const tip = p0.map((c, k) => c + d[k] * len), Ld = Math.hypot(...d) || 1e-6;
+    const u = d.map(c => c / Ld);
+    let w = [u[1] * up[2] - u[2] * up[1], u[2] * up[0] - u[0] * up[2], u[0] * up[1] - u[1] * up[0]];
+    if (Math.hypot(...w) < 0.2) w = [0, u[2], -u[1]];
+    const wl = Math.hypot(...w); w = w.map(c => c / wl);
+    const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+
+    for (let j = 0; j < K; j++) {
+      const q = i * K + j, s0 = (along[q] + flowPhase * flowRate[q]) % 1, s = Math.pow(s0, 0.7), spread = 0.035 * (0.4 + s);
+      for (let k = 0; k < 3; k++) target[o++] = p0[k] + (tip[k] - p0[k]) * s + (w[k] * jx[q] + n[k] * jy[q]) * spread;
+    }
+    const aw = 0.16 * arrow * v; // arrowhead: two short dotted wings back from the tip
+    for (const side of [1, -1]) for (let j = 0; j < A; j++) {
+      const f = (j / (A - 1)) * aw;
+      for (let k = 0; k < 3; k++) target[o++] = tip[k] - u[k] * f + w[k] * f * 0.55 * side;
+    }
+    for (let j = 0; j < B; j++) { // tail dot, only on arrow shapes
+      const q = i * K + j, r = 0.05 * arrow * v;
+      for (let k = 0; k < 3; k++) target[o++] = p0[k] + (w[k] * jx[q] + n[k] * jy[q]) * r * 2;
+    }
+  }
+}
+
+// ---------- HUD (drawn on a canvas so the export gets exactly what you see) ----------
+const SHAPE_NAMES = Object.keys(SHAPES).map(s => s[0].toUpperCase() + s.slice(1));
+const STEMS = [["Hi-hats", "orbit", "hats"], ["Energy", "height", "energy"], ["Vocal", "lift", "vocal"], ["Keys", "rotation", "keys"],
+               ["Kick", "breath", "kick"], ["Snare", "flip", "snare"], ["Beat", "clock", "beat"]];
+const INK = "#e2dfda", FAINT = "#3c4245", MID = "#7c8386";
+
+function drawHud(t) {
+  const c = hud.getContext("2d"), W = hud.width, H = hud.height, d = ui;
+  c.clearRect(0, 0, W, H);
+  c.fillStyle = INK; c.textBaseline = "top";
+  c.font = `600 ${15 * d}px system-ui, sans-serif`; c.textAlign = "left"; c.fillText("music → motion", 20 * d, 16 * d);
+  const mm = String(Math.floor(t / 60)).padStart(2, "0"), ss = (t % 60).toFixed(1).padStart(4, "0");
+  c.font = `${14 * d}px ui-monospace, monospace`; c.textAlign = "right"; c.fillText(`T+ ${mm}:${ss}`, W - 20 * d, 16 * d);
+  if (data.tempo) { c.font = `${10 * d}px ui-monospace, monospace`; c.fillStyle = MID;
+    c.fillText(`BAR ${(barAt(t) + 1).toFixed(2).padStart(6, "0")}  ${Math.round(data.tempo)} BPM`, W - 20 * d, 34 * d); c.fillStyle = INK; }
+
+  // top ruler: compass window of ±90° around the camera azimuth
+  const azDeg = ((az / DEG) % 360 + 360) % 360, x0 = 50 * d, x1 = W - 50 * d, y0 = 58 * d, cx = (x0 + x1) / 2;
+  c.font = `${10 * d}px ui-monospace, monospace`; c.textAlign = "center"; c.textBaseline = "bottom";
+  for (let a = Math.ceil((azDeg - 90) / 5) * 5; a <= azDeg + 90; a += 5) {
+    const x = cx + ((a - azDeg) / 90) * (cx - x0), big = a % 10 === 0;
+    c.fillStyle = FAINT; c.fillRect(x, y0, d, (big ? 6 : 3) * d);
+    if (a % 20 === 0) { c.fillStyle = MID; c.fillText(String((a % 360 + 360) % 360), x, y0 - 3 * d); }
+  }
+  c.fillStyle = INK; c.beginPath(); c.moveTo(cx, y0 + 9 * d); c.lineTo(cx - 4 * d, y0 + 15 * d); c.lineTo(cx + 4 * d, y0 + 15 * d); c.fill();
+
+  // side rulers: EL on the left, LIFT on the right
+  const ry0 = 90 * d, ry1 = H - 50 * d;
+  const side = (x, label, value, max, dir) => {
+    c.fillStyle = MID; c.textAlign = dir > 0 ? "left" : "right"; c.textBaseline = "middle";
+    c.fillText(label, x, ry0 - 16 * d);
+    for (let v = 0; v <= max; v += max / 18) {
+      const y = ry1 - (v / max) * (ry1 - ry0);
+      c.fillStyle = FAINT; c.fillRect(dir > 0 ? x : x - 6 * d, y, (v % (max / 3) === 0 ? 6 : 3) * d, d);
+      if (v > 0 && v % (max / 3) === 0) { c.fillStyle = MID; c.fillText(String(Math.round(v)), x + dir * 10 * d, y); }
+    }
+    const y = ry1 - Math.min(1, value / max) * (ry1 - ry0), tx = x + dir * 14 * d;
+    c.fillStyle = INK; c.beginPath(); c.moveTo(tx, y); c.lineTo(tx + dir * 8 * d, y - 4 * d); c.lineTo(tx + dir * 8 * d, y + 4 * d); c.fill();
+  };
+  side(22 * d, "EL", el, 90, 1);
+  side(W - 22 * d, "LIFT", lift * 100, 90, -1);
+
+  // centre mark at the projected origin
+  const o = new THREE.Vector3(0, 0, 0).project(camera), ox = (o.x + 1) / 2 * W, oy = (1 - o.y) / 2 * H;
+  c.strokeStyle = INK; c.lineWidth = 1.2 * d; c.beginPath();
+  for (let k = 0; k < 6; k++) { const a = k / 6 * Math.PI; c.moveTo(ox - Math.cos(a) * 6 * d, oy - Math.sin(a) * 6 * d); c.lineTo(ox + Math.cos(a) * 6 * d, oy + Math.sin(a) * 6 * d); }
+  c.stroke();
+
+  // bottom row: shape names + readout
+  c.font = `${11 * d}px ui-monospace, monospace`; c.textBaseline = "bottom"; c.textAlign = "left";
+  let x = 20 * d;
+  const active = section ? section.shape : "";
+  for (const s of SHAPE_NAMES) {
+    c.fillStyle = s.toLowerCase() === active ? INK : FAINT; c.fillText(s, x, H - 12 * d);
+    x += c.measureText(s).width + 9 * d;
+  }
+  c.fillStyle = INK; c.textAlign = "right";
+  if (started && audio.paused && !exporting) { c.save(); c.textAlign = "center"; c.fillStyle = MID; c.fillText("❚❚ paused · click or space", W / 2, H - 34 * d); c.restore(); }
+  c.fillText(`AZ ${azDeg.toFixed(1).padStart(5, "0")}  EL ${el.toFixed(1)}  LIFT ${String(Math.round(lift * 100)).padStart(3, "0")}`, W - 20 * d, H - 12 * d);
+}
+
+function drawLanes(t) {
+  const c = lanes.getContext("2d"), W = lanes.width, H = lanes.height, d = ui;
+  c.clearRect(0, 0, W, H);
+  c.fillStyle = FAINT; c.fillRect(0, 0, W, d);
+  const x0 = Math.min(220 * d, W * 0.42), x1 = W - 20 * d, top = 28 * d, lh = (H - top - 26 * d) / STEMS.length;
+  const X = s => x0 + (s / data.duration) * (x1 - x0);
+  // section labels
+  c.font = `${10 * d}px ui-monospace, monospace`; c.textBaseline = "top"; c.textAlign = "left";
+  data.sections.forEach((s, i) => {
+    c.fillStyle = FAINT; c.fillRect(X(s.t), top - 6 * d, d, H - top - 18 * d);
+    c.fillStyle = s === section ? INK : MID; c.fillText(SHAPE_NAMES[SHAPES_INDEX[s.shape]] ?? s.shape, X(s.t) + 3 * d, 10 * d);
+  });
+  c.font = `${12 * d}px ui-monospace, monospace`; c.textBaseline = "alphabetic";
+  STEMS.forEach(([label, role, key], r) => {
+    const mid = top + r * lh + lh * 0.75;
+    const level = key in data.env ? envAt(key, t) : flash[key];
+    c.fillStyle = `rgba(226,223,218,${0.15 + Math.min(1, level) * 0.85})`;
+    c.beginPath(); c.arc(26 * d, mid - 4 * d, 4 * d, 0, TAU); c.fill();
+    c.fillStyle = INK; c.fillText(label, 40 * d, mid);
+    c.fillStyle = MID; c.fillText("→ " + role, x0 - 100 * d, mid);
+    c.strokeStyle = c.fillStyle = INK;
+    if (key in data.env) {
+      const e = data.env[key], stepN = Math.max(1, Math.floor(e.length / (x1 - x0)));
+      c.beginPath();
+      for (let i = 0; i < e.length; i += stepN) c.lineTo(X(i / data.fps), mid - Math.min(1, e[i]) * lh * 0.6);
+      c.lineWidth = d; c.stroke();
+    } else for (const [ht, s] of data.hits[key]) c.fillRect(X(ht), mid - s * lh * 0.6, d, s * lh * 0.6);
+  });
+  c.fillStyle = "rgba(21,25,27,0.65)"; c.fillRect(X(t), 0, x1 - X(t) + 20 * d, H); // dim the future
+  c.fillStyle = INK; c.fillRect(X(t), top - 6 * d, 1.5 * d, H - top - 18 * d);
+  c.font = `${10 * d}px ui-monospace, monospace`; c.fillStyle = MID; c.textAlign = "center";
+  const every = data.duration > 200 ? 60 : data.duration > 100 ? 30 : 15; // keep labels apart on long songs
+  for (let s = 0; s <= data.duration; s += every) c.fillText(String(s).padStart(3, "0"), X(s), H - 6 * d);
+}
+const SHAPES_INDEX = Object.fromEntries(Object.keys(SHAPES).map((s, i) => [s, i]));
+
+// ---------- live loop ----------
+const clock = new THREE.Clock();
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (!exporting) step(audio.currentTime, dt);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+let started = false;
+const toggle = () => (audio.paused ? audio.play() : audio.pause());
+document.getElementById("start").textContent = "click to play";
+document.getElementById("start").onclick = e => { started = true; audio.play(); e.target.remove(); };
+stage.onclick = () => started && !exporting && toggle();
+lanes.onclick = e => { // click the timeline to seek
+  const x0 = Math.min(220, lanes.clientWidth * 0.42), x1 = lanes.clientWidth - 20;
+  audio.currentTime = Math.max(0, Math.min(1, (e.offsetX - x0) / (x1 - x0))) * data.duration;
+};
+addEventListener("keydown", e => { if (e.code === "Space" && !exporting) { e.preventDefault(); started = true; document.getElementById("start")?.remove(); toggle(); } });
+
+// ---------- export: render every frame offline (not real time) and mux to MP4 with the audio ----------
+const EXPORT_W = 1080, EXPORT_H = 1350, EXPORT_FPS = 24, EXPORT_UI = 2; // Phi exports at 12 fps for a hand-drawn feel; 24 stays smooth
+const out = document.createElement("canvas"), octx = out.getContext("2d");
+const recBtn = document.getElementById("rec");
+
+function compose() {
+  const gl = renderer.domElement;
+  octx.fillStyle = "#15191b"; octx.fillRect(0, 0, out.width, out.height); // lanes/HUD canvases are transparent
+  octx.drawImage(gl, 0, 0); // same task as render(), so no preserveDrawingBuffer needed
+  octx.drawImage(hud, 0, 0);
+  octx.drawImage(lanes, 0, gl.height);
+}
+
+async function encodeAudio(muxer) {
+  const buf = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await (await fetch(data.audio)).arrayBuffer());
+  const chans = [0, 1].map(c => buf.getChannelData(Math.min(c, buf.numberOfChannels - 1)));
+  const enc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: e => { throw e; } });
+  enc.configure({ codec: "mp4a.40.2", sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 });
+  for (let i = 0; i < buf.length; i += 4096) {
+    const n = Math.min(4096, buf.length - i), planes = new Float32Array(n * 2);
+    planes.set(chans[0].subarray(i, i + n), 0); planes.set(chans[1].subarray(i, i + n), n);
+    const ad = new AudioData({ format: "f32-planar", sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2,
+                               timestamp: Math.round(i / 48000 * 1e6), data: planes });
+    enc.encode(ad); ad.close();
+  }
+  await enc.flush();
+}
+
+async function exportVideo() {
+  if (!("VideoEncoder" in window)) return alert("This browser can't export video. Use Chrome or Edge.");
+  // ask where to save first, then write the video straight to that file as it renders: a long song is
+  // hundreds of MB, more than the browser will hold in memory at once
+  const name = data.audio.replace(/\.[^.]+$/, "") + "-motion.mp4";
+  let file = null;
+  if ("showSaveFilePicker" in window) {
+    try { file = await (await showSaveFilePicker({ suggestedName: name, types: [{ description: "MP4 video", accept: { "video/mp4": [".mp4"] } }] })).createWritable(); }
+    catch { return; } // cancelled
+  }
+  const { Muxer, ArrayBufferTarget, FileSystemWritableFileStreamTarget } = await import("https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/+esm");
+  exporting = true; audio.pause(); document.getElementById("start")?.remove();
+  recBtn.disabled = true;
+  try {
+    // render at a fixed portrait size regardless of the window
+    ui = EXPORT_UI;
+    const lanesH = 190 * EXPORT_UI;
+    sizeTo(EXPORT_W, EXPORT_H - lanesH, lanesH, 1);
+    out.width = EXPORT_W; out.height = EXPORT_H;
+
+    const muxer = new Muxer({ ...(file ? { target: new FileSystemWritableFileStreamTarget(file), fastStart: false }
+                                       : { target: new ArrayBufferTarget(), fastStart: "in-memory" }),
+      video: { codec: "avc", width: EXPORT_W, height: EXPORT_H, frameRate: EXPORT_FPS },
+      audio: { codec: "aac", sampleRate: 48000, numberOfChannels: 2 } });
+    recBtn.textContent = "encoding audio…";
+    await encodeAudio(muxer);
+
+    const venc = new VideoEncoder({ output: (c, m) => muxer.addVideoChunk(c, m), error: e => { throw e; } });
+    // constant quality: dense dot fields need lots of bits, and a starved fixed bitrate drifts the paper's colour
+    const base = { codec: "avc1.640032", width: EXPORT_W, height: EXPORT_H, framerate: EXPORT_FPS };
+    const cq = (await VideoEncoder.isConfigSupported({ ...base, bitrateMode: "quantizer" })).supported;
+    venc.configure(cq ? { ...base, bitrateMode: "quantizer" } : { ...base, bitrate: 30e6 });
+    resetState();
+    const total = Math.ceil(data.duration * EXPORT_FPS);
+    for (let f = 0; f < total; f++) {
+      step(f / EXPORT_FPS, 1 / EXPORT_FPS);
+      compose();
+      const vf = new VideoFrame(out, { timestamp: Math.round(f / EXPORT_FPS * 1e6), duration: Math.round(1e6 / EXPORT_FPS) });
+      venc.encode(vf, { keyFrame: f % (EXPORT_FPS * 2) === 0, ...(cq && { avc: { quantizer: 30 } }) });
+      vf.close();
+      while (venc.encodeQueueSize > 4) await new Promise(r => venc.addEventListener("dequeue", r, { once: true }));
+      if (f % 30 === 0) { recBtn.textContent = `exporting ${Math.floor(f / total * 100)}%`; await new Promise(r => setTimeout(r)); }
+    }
+    await venc.flush();
+    muxer.finalize();
+
+    if (file) { await file.close(); recBtn.textContent = "saved ✓"; await new Promise(r => setTimeout(r, 1500)); }
+    else { // browsers without a save dialog: build it in memory and download (fine for shorter songs)
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([muxer.target.buffer], { type: "video/mp4" }));
+      a.download = name;
+      a.click();
+    }
+  } catch (e) {
+    await file?.abort?.().catch(() => {});
+    alert("Export failed: " + e.message);
+  } finally {
+    ui = devicePixelRatio; resize(); resetState();
+    exporting = false; recBtn.disabled = false; recBtn.textContent = "↓ export video";
+  }
+}
+recBtn.onclick = exportVideo;
+</script>
+</body>
+</html>

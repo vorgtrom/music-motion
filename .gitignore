@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.claude/
+
+# songs, and what gets generated from them
+*.mp3
+*.wav
+*.m4a
+*.flac
+*.mp4
+analysis.json

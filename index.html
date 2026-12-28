@@ -55,8 +55,8 @@ const radial = (a, r, y = 0) => v3(Math.cos(a) * r, y, Math.sin(a) * r);
 const SHAPES = {
   ring(i) { const a = i / S * TAU; return [radial(a, 1.5), radial(a, 2.5), 1]; },
   spiral(i) { const a = i / S * TAU; return [radial(a, 1.25), radial(a + 0.62, 4.5), 0]; }, // straight spokes set at an angle round an empty eye
-  fan(i) { const a = (12 + i / (S - 1) * 156) * DEG, d = v3(Math.cos(a), Math.sin(a) * 0.82, -Math.sin(a) * 0.57);
-    return [d.map(c => c * 0.6), d.map(c => c * 3.1), 0]; },
+  fan(i) { const f = (i % 16) / 15 - 0.5, a = (i >> 4) / 8 * TAU + f * 0.5; // eight pitched blades, so it reads from every side
+    return [radial(a, 0.9, f * 0.5), radial(a, 4.1, f * 2.2), 0]; },
   tower(i) { const a = i / S * TAU; return [radial(a, 1.9, -1.6), radial(a, 1.9, 1.8), 0]; },
   burst(i) { const [r1, r2, r3] = spokeRand[i], th = r1 * TAU, ph = Math.acos(2 * r2 - 1);
     const d = v3(Math.sin(ph) * Math.cos(th), Math.cos(ph) * 0.8, Math.sin(ph) * Math.sin(th));
@@ -66,8 +66,8 @@ const SHAPES = {
   string(i) { const a = i / S * TAU; return [radial(a, 3.4), radial(a * 3 + Math.PI / S, 3.4), 0]; },
 };
 // how many spokes each shape uses (the rest retract), and the camera elevation it reads best at
-const SHAPE_COUNT = { ring: 56, spiral: 128, fan: 96, tower: 96, burst: 72, crown: 64, string: 128 };
-const SHAPE_EL = { ring: 78, spiral: 55, fan: 28, tower: 22, burst: 50, crown: 26, string: 62 };
+const SHAPE_COUNT = { ring: 56, spiral: 128, fan: 128, tower: 96, burst: 72, crown: 64, string: 128 };
+const SHAPE_EL = { ring: 78, spiral: 55, fan: 42, tower: 22, burst: 50, crown: 26, string: 62 };
 const shapeEnds = {};
 for (const [name, fn] of Object.entries(SHAPES)) shapeEnds[name] = Array.from({ length: S }, (_, i) => fn(i));
 
@@ -360,10 +360,6 @@ function writeTargets() {
     for (let j = 0; j < K; j++) {
       const q = i * K + j, s0 = (along[q] + flowPhase * flowRate[q]) % 1, s = Math.pow(s0, 0.7), spread = 0.035 * (0.4 + s);
       for (let k = 0; k < 3; k++) target[o++] = p0[k] + (tip[k] - p0[k]) * s + (w[k] * jx[q] + n[k] * jy[q]) * spread;
-    }
-    if (!arrow) { // no arrowhead on this shape: its dots join the spoke instead of piling up at the ends
-      for (let j = 0; j < 2 * A + B; j++) { const f = (j + 0.5) / (2 * A + B), q = i * K + j; for (let k = 0; k < 3; k++) target[o++] = p0[k] + (tip[k] - p0[k]) * f + (w[k] * jx[q] + n[k] * jy[q]) * 0.03; }
-      continue;
     }
     const aw = 0.16 * arrow * v; // arrowhead: two short dotted wings back from the tip
     for (const side of [1, -1]) for (let j = 0; j < A; j++) {

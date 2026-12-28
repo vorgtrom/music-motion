@@ -52,3 +52,7 @@ The shape changes snap to bar lines. To choose your own, edit `sections` in `ana
 
 - Beat detection assumes a steady tempo in 4/4.
 - `python analyze.py selftest` checks onset and beat detection on synthetic drums.
+
+## License
+
+[MIT](LICENSE)

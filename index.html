@@ -91,14 +91,18 @@ renderer.autoClear = false;
 stage.prepend(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 100); // flat projection, like a technical drawing
+// light waves: each kick sends a bright band out along every spoke (x = how far it has got, y = strength)
+const waves = Array.from({ length: 4 }, () => new THREE.Vector2(9, 0));
 // round dots that are bigger and brighter near the camera, small and dim far away; a few are naturally larger
-const inkMat = opacity => new THREE.ShaderMaterial({ uniforms: { size: { value: 1 }, opacity: { value: opacity } },
-  vertexShader: `uniform float size, opacity; attribute float seed; varying float vA;
+const inkMat = opacity => new THREE.ShaderMaterial({ uniforms: { size: { value: 1 }, opacity: { value: opacity }, waves: { value: waves } },
+  vertexShader: `uniform float size, opacity; uniform vec2 waves[4]; attribute float seed, reach; varying float vA;
     void main() {
       vec4 mv = modelViewMatrix * vec4(position, 1.);
       float near = smoothstep(-33.5, -26.5, mv.z), big = seed * seed * seed * seed;
       gl_PointSize = size * (.95 + .55 * near + .9 * big);
-      vA = opacity * (.3 + .9 * near) * (.55 + .7 * seed);
+      float lit = 0.; for (int i = 0; i < 4; i++) { float b = (reach - waves[i].x) / .13; lit += waves[i].y * exp(-b * b); }
+      gl_PointSize *= 1. + .35 * min(lit, 1.);
+      vA = opacity * (.3 + .9 * near) * (.55 + .7 * seed) * (.85 + 1.8 * lit);
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: `varying float vA; void main() { gl_FragColor = vec4(vec3(vA * smoothstep(.55, .25, length(gl_PointCoord - .5))), 1.); }`,
@@ -108,6 +112,7 @@ const seeds = n => new THREE.BufferAttribute(Float32Array.from({ length: n }, rn
 const geo = new THREE.BufferGeometry();
 const pos = new Float32Array(S * PER * 3);
 geo.setAttribute("position", new THREE.BufferAttribute(pos, 3)); geo.setAttribute("seed", seeds(NDOTS));
+const reach = new Float32Array(NDOTS); geo.setAttribute("reach", new THREE.BufferAttribute(reach, 1)); // 0 at the start of a spoke, 1 at its tip
 const spokeMat = inkMat(0.55);
 const group = new THREE.Group();
 group.add(new THREE.Points(geo, spokeMat));
@@ -125,7 +130,7 @@ function writeDial(t) {
   }
   hgeo.attributes.position.needsUpdate = true;
 }
-const hgeo = new THREE.BufferGeometry(); hgeo.setAttribute("position", new THREE.BufferAttribute(horizon, 3)); hgeo.setAttribute("seed", seeds(DIAL * DASH));
+const hgeo = new THREE.BufferGeometry(); hgeo.setAttribute("position", new THREE.BufferAttribute(horizon, 3)); hgeo.setAttribute("seed", seeds(DIAL * DASH)); hgeo.setAttribute("reach", new THREE.BufferAttribute(new Float32Array(DIAL * DASH).fill(1.35), 1)); // the wave ends on the dial
 const horizonMat = inkMat(0.4);
 scene.add(new THREE.Points(hgeo, horizonMat));
 
@@ -255,6 +260,7 @@ function resetState() {
   breath = scatter = act = energy = bassCam = lift = hatAct = energyCam = 0; density = 1;
   for (const [s, x] of [[camAz, 0], [camEl, 82], [camZoom, 5.6], [tick, 0], [flip, 0]]) Object.assign(s, sp(x));
   for (const k in flash) flash[k] = 0;
+  for (const w of waves) w.set(9, 0);
   for (const s of vis) Object.assign(s, sp(1));
   ends = shapeEnds[FIRST]; count = SHAPE_COUNT[FIRST];
   for (const s of [...punch, ...shift, twist, eye, swell]) Object.assign(s, sp(0));
@@ -277,7 +283,8 @@ function step(t, dt) {
   // drums: kick → breath (a strong one blows the dots apart, then they pull back into lines);
   // snare → flip (rare, big hits only); hats → tick (a small clock step)
   const kicks = hitsSince("kick", t, lastT), snares = hitsSince("snare", t, lastT), hats = hitsSince("hats", t, lastT);
-  for (const s of kicks) { breath = Math.max(breath, s); flash.kick = 1; if (s > 0.85 && section?.shape !== "ring" && t - lastScatter > 1) scatter = Math.max(scatter, (s - 0.6) * 1.1), lastScatter = t; } // Ring stays crisp
+  for (const w of waves) w.x += dt * 3.2;
+  for (const s of kicks) { waves.unshift(waves.pop()); waves[0].set(0, s); breath = Math.max(breath, s); flash.kick = 1; if (s > 0.85 && section?.shape !== "ring" && t - lastScatter > 1) scatter = Math.max(scatter, (s - 0.6) * 1.1), lastScatter = t; } // Ring stays crisp
   for (const s of snares) { flash.snare = 1; if (s > 0.9 && t - lastFlip > 8) flipTarget += TAU, lastFlip = t; }
   for (const _ of hats) flash.hats = 1;
   // beat → clock: the shape steps round on every beat, a bigger step on each bar line
@@ -343,7 +350,7 @@ function step(t, dt) {
     }
     pos[o] = x; pos[o + 1] = y; pos[o + 2] = z;
   }
-  geo.attributes.position.needsUpdate = true;
+  geo.attributes.position.needsUpdate = geo.attributes.reach.needsUpdate = true;
 
   // hi-hats → orbit: the camera circles at 3°/s, up to 15°/s when the hats are busy
   // energy → height: quiet = lower, full mix = higher, around each shape's own best angle; everything glides
@@ -396,8 +403,10 @@ function writeTargets() {
 
     for (let j = 0; j < K; j++) {
       const q = i * K + j, s0 = (along[q] + flowPhase * flowRate[q]) % 1, s = Math.pow(s0, 0.7), spread = 0.035 * (0.4 + s);
+      reach[i * PER + j] = s;
       for (let k = 0; k < 3; k++) target[o++] = p0[k] + (tip[k] - p0[k]) * s + (w[k] * jx[q] + n[k] * jy[q]) * spread;
     }
+    reach.fill(1, i * PER + K, i * PER + K + 2 * A); // arrowheads sit at the tip, tail dots at the start (0)
     const aw = 0.16 * arrow * v; // arrowhead: two short dotted wings back from the tip
     for (const side of [1, -1]) for (let j = 0; j < A; j++) {
       const f = (j / (A - 1)) * aw;

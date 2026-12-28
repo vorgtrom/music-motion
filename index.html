@@ -162,6 +162,8 @@ const showScene = quad(new THREE.ShaderMaterial({
       // charcoal ground; sparse dots read gold, where they pile up they burn to warm white
       vec3 bg = vec3(.082, .098, .106), gold = vec3(.83, .64, .30), white = vec3(.886, .875, .855);
       vec3 deep = vec3(.42, .27, .10);
+      float aura = exp(-dot(vUv - .5, vUv - .5) * 9.);
+      bg += vec3(.055, .040, .022) * aura * (.5 + glow); // a faint warm light behind the shape, breathing with the kick
       vec3 col = mix(mix(bg, deep, smoothstep(0., .16, d)), gold, smoothstep(.12, .42, d));
       col = mix(col, white, smoothstep(.5, .92, d));
       float g = 1. - exp(-texture2D(tGlow, vUv).r * 1.6);
@@ -303,7 +305,7 @@ function step(t, dt) {
   if (rx) {
     const visible = []; for (let i = 0; i < S; i++) if (vis[i].x > 0.5) visible.push(i);
     for (const s of kicks) {
-      if (rx.kick === "swell") swell.v += s * 2.2;
+      if (rx.kick === "swell") swell.v += s * 1.2;
       else for (const i of visible) punch[i].v += s * rx.kickAmt;
       if (rx.kick === "eye") eye.v += s * 5;
     }

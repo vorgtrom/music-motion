@@ -55,8 +55,9 @@ const radial = (a, r, y = 0) => v3(Math.cos(a) * r, y, Math.sin(a) * r);
 const SHAPES = {
   ring(i) { const a = i / S * TAU; return [radial(a, 1.5), radial(a, 2.5), 1]; },
   spiral(i) { const a = i / S * TAU; return [radial(a, 1.25), radial(a + 0.62, 4.5), 0]; }, // straight spokes set at an angle round an empty eye
-  fan(i) { const a = (12 + i / (S - 1) * 156) * DEG, d = v3(Math.cos(a), Math.sin(a) * 0.82, -Math.sin(a) * 0.57);
-    return [d.map(c => c * 0.6), d.map(c => c * 3.1), 0]; },
+  fan(i) { const blade = i % 4, a = ((i >> 2) / 31 * 116 - 58) * DEG, b = blade / 4 * TAU; // four open fans standing round the centre
+    const d = r => v3(Math.cos(b) * (0.5 + Math.cos(a) * r), Math.sin(a) * r, Math.sin(b) * (0.5 + Math.cos(a) * r));
+    return [d(0.5), d(3.2), 0]; },
   tower(i) { const a = i / S * TAU; return [radial(a, 1.9, -1.6), radial(a, 1.9, 1.8), 0]; },
   burst(i) { const [r1, r2, r3] = spokeRand[i], th = r1 * TAU, ph = Math.acos(2 * r2 - 1);
     const d = v3(Math.sin(ph) * Math.cos(th), Math.cos(ph) * 0.8, Math.sin(ph) * Math.sin(th));

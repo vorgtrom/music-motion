@@ -361,7 +361,6 @@ function step(t, dt) {
   azTarget += dt * (3 + 12 * H) * DEG;
   az = spring(camAz, azTarget, 2.5, 3, dt);
   el = spring(camEl, Math.min(86, Math.max(8, (SHAPE_EL[section.shape] ?? 60) - 15 + 30 * lift01)), 1.5, 2.4, dt);
-  for (const s of kicks) camZoom.v -= s * 1.1; // the camera leans in on every kick
   const h = spring(camZoom, 5.6 - bassCam * 0.6, 4, 4, dt), asp = camera.userData.aspect;
   Object.assign(camera, { left: -h * asp, right: h * asp, top: h, bottom: -h });
   camera.updateProjectionMatrix();

@@ -76,8 +76,9 @@ const along = new Float32Array(S * K), flowRate = new Float32Array(S * K), jx = 
 for (let n = 0; n < S * K; n++) { along[n] = rnd(); flowRate[n] = 0.5 + rnd(); jx[n] = rnd() - 0.5; jy[n] = rnd() - 0.5; }
 // every dot also has its own departure time for shape changes (sweeping round the circle, plus randomness)
 // and its own direction to fly when a big kick blows the field apart
-const delay = new Float32Array(NDOTS), sdir = new Float32Array(NDOTS * 3);
+const delay = new Float32Array(NDOTS), sdir = new Float32Array(NDOTS * 3), sfar = new Float32Array(NDOTS);
 for (let n = 0; n < NDOTS; n++) {
+  sfar[n] = rnd() ** 3 * 1.6; // most dots barely move, a few fly far
   delay[n] = Math.floor(n / PER) / S * 0.25 + rnd() * 0.4;
   const th = rnd() * TAU, ph = Math.acos(2 * rnd() - 1), r = 0.3 + rnd();
   sdir.set([Math.sin(ph) * Math.cos(th) * r, Math.cos(ph) * r * 0.5, Math.sin(ph) * Math.sin(th) * r], n * 3);
@@ -337,7 +338,9 @@ function step(t, dt) {
       const e = ease((sinceMorph - delay[n]) / MORPH);
       x = from[o] + (x - from[o]) * e; y = from[o + 1] + (y - from[o + 1]) * e; z = from[o + 2] + (z - from[o + 2]) * e;
     }
-    if (scatter > 0.002) { x += sdir[o] * scatter; y += sdir[o + 1] * scatter; z += sdir[o + 2] * scatter; }
+    if (scatter > 0.002) { // blown outward from the centre, each dot by its own amount, so the lines stay lines
+      const b = 1 + scatter * sfar[n]; x = x * b + sdir[o] * scatter * 0.12; y = y * b + sdir[o + 1] * scatter * 0.12; z = z * b + sdir[o + 2] * scatter * 0.12;
+    }
     pos[o] = x; pos[o + 1] = y; pos[o + 2] = z;
   }
   geo.attributes.position.needsUpdate = true;

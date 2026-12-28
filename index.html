@@ -303,7 +303,7 @@ function step(t, dt) {
   if (rx) {
     const visible = []; for (let i = 0; i < S; i++) if (vis[i].x > 0.5) visible.push(i);
     for (const s of kicks) {
-      if (rx.kick === "swell") swell.v += s * 1.2;
+      if (rx.kick === "swell") swell.v += s * 2.2;
       else for (const i of visible) punch[i].v += s * rx.kickAmt;
       if (rx.kick === "eye") eye.v += s * 5;
     }

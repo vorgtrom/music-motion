@@ -250,7 +250,7 @@ function step(t, dt) {
   // snare → flip (rare, big hits only); hats → tick (a small clock step)
   const kicks = hitsSince("kick", t, lastT), snares = hitsSince("snare", t, lastT), hats = hitsSince("hats", t, lastT);
   for (const s of kicks) { breath = Math.max(breath, s); flash.kick = 1; if (s > 0.85 && section?.shape !== "ring" && t - lastScatter > 1) scatter = Math.max(scatter, (s - 0.6) * 1.1), lastScatter = t; } // Ring stays crisp
-  for (const s of snares) { flash.snare = 1; if (s > 0.9 && t - lastFlip > 8) flipTarget += Math.PI, lastFlip = t; }
+  for (const s of snares) { flash.snare = 1; if (s > 0.9 && t - lastFlip > 8) flipTarget += TAU, lastFlip = t; }
   for (const _ of hats) flash.hats = 1;
   // beat → clock: the shape steps round on every beat, a bigger step on each bar line
   for (const s of hitsSince("beat", t, lastT)) { tickTarget += (TAU / S) * (s === 1 ? 4 : 2); flash.beat = 1; }

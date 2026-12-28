@@ -54,7 +54,7 @@ const radial = (a, r, y = 0) => v3(Math.cos(a) * r, y, Math.sin(a) * r);
 // shape(i) → [P0, P1, arrow 0..1]
 const SHAPES = {
   ring(i) { const a = i / S * TAU; return [radial(a, 1.5), radial(a, 2.5), 1]; },
-  spiral(i) { const a = i / S * TAU; return [radial(a, 1.25), radial(a + 0.22, 7), 0]; }, // dense field round an empty eye
+  spiral(i) { const a = i / S * TAU; return [radial(a, 1.25), radial(a + 0.62, 4.5), 0]; }, // straight spokes set at an angle round an empty eye
   fan(i) { const a = (12 + i / (S - 1) * 156) * DEG, d = v3(Math.cos(a), Math.sin(a) * 0.82, -Math.sin(a) * 0.57);
     return [d.map(c => c * 0.6), d.map(c => c * 3.1), 0]; },
   tower(i) { const a = i / S * TAU; return [radial(a, 1.9, -1.6), radial(a, 1.9, 1.8), 0]; },

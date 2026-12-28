@@ -103,7 +103,7 @@ const inkMat = opacity => new THREE.ShaderMaterial({ uniforms: { size: { value: 
       gl_PointSize = size * (.95 + .55 * near + .9 * big);
       float lit = 0.; for (int i = 0; i < 4; i++) { float b = (reach - waves[i].x) / .13; lit += waves[i].y * exp(-b * b); }
       gl_PointSize *= 1. + .35 * min(lit, 1.);
-      vA = opacity * (.3 + .9 * near) * (.55 + .7 * seed) * (.85 + 1.8 * lit);
+      vA = opacity * (.12 + 1.15 * near) * (.55 + .7 * seed) * (.85 + 1.8 * lit);
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: `varying float vA; void main() { gl_FragColor = vec4(vec3(vA * smoothstep(.55, .25, length(gl_PointCoord - .5))), 1.); }`,

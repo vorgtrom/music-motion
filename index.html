@@ -122,17 +122,32 @@ scene.add(new THREE.Points(hgeo, horizonMat));
 const dark = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
 const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 const quad = mat => { const s = new THREE.Scene(); s.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat)); return s; };
-const showScene = quad(new THREE.ShaderMaterial({
-  uniforms: { tDark: { value: dark.texture } },
+// glow: the ink shrunk to a quarter size and blurred, added back softly and harder on each kick
+const glowA = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false }), glowB = glowA.clone();
+const blurMat = new THREE.ShaderMaterial({ uniforms: { src: { value: null }, off: { value: new THREE.Vector2() } },
   vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`,
-  fragmentShader: `uniform sampler2D tDark; varying vec2 vUv;
+  fragmentShader: `uniform sampler2D src; uniform vec2 off; varying vec2 vUv;
+    float s(float k) { return texture2D(src, vUv + off * k).r; }
+    void main() { gl_FragColor = vec4(vec3(s(0.) * .2 + (s(1.) + s(-1.)) * .17 + (s(2.) + s(-2.)) * .12 + (s(3.) + s(-3.)) * .07 + (s(4.) + s(-4.)) * .04), 1.); }`,
+  depthTest: false, depthWrite: false });
+const blurScene = quad(blurMat);
+function blur(from, to, x, y) {
+  blurMat.uniforms.src.value = from.texture; blurMat.uniforms.off.value.set(x / from.width, y / from.height);
+  renderer.setRenderTarget(to); renderer.render(blurScene, quadCam);
+}
+const showScene = quad(new THREE.ShaderMaterial({
+  uniforms: { tDark: { value: dark.texture }, tGlow: { value: glowA.texture }, glow: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`,
+  fragmentShader: `uniform sampler2D tDark, tGlow; uniform float glow; varying vec2 vUv;
     void main() {
       float d = 1. - exp(-texture2D(tDark, vUv).r * 1.05);
       // charcoal ground; sparse dots read gold, where they pile up they burn to warm white
       vec3 bg = vec3(.082, .098, .106), gold = vec3(.83, .64, .30), white = vec3(.886, .875, .855);
       vec3 deep = vec3(.42, .27, .10);
       vec3 col = mix(mix(bg, deep, smoothstep(0., .16, d)), gold, smoothstep(.12, .42, d));
-      gl_FragColor = vec4(mix(col, white, smoothstep(.5, .92, d)), 1.);
+      col = mix(col, white, smoothstep(.5, .92, d));
+      float g = 1. - exp(-texture2D(tGlow, vUv).r * 1.6);
+      gl_FragColor = vec4(col + vec3(.80, .50, .18) * g * glow * (1. - d * .6), 1.);
     }`,
   depthTest: false, depthWrite: false,
 }));
@@ -143,6 +158,7 @@ let ui = devicePixelRatio; // HUD scale; export bumps it to fit 1080px wide
 function sizeTo(w, h, lanesH, pr) {
   renderer.setPixelRatio(pr); renderer.setSize(w, h, false);
   dark.setSize(Math.round(w * pr), Math.round(h * pr)); clearInk();
+  for (const g of [glowA, glowB]) g.setSize(Math.round(w * pr / 4), Math.round(h * pr / 4));
   hud.width = w * pr; hud.height = h * pr;
   lanes.width = w * pr; lanes.height = lanesH * pr;
   camera.userData.aspect = w / h;
@@ -332,6 +348,8 @@ function step(t, dt) {
   renderer.setRenderTarget(dark);
   renderer.setClearColor(0x000000, 1); renderer.clear();
   renderer.render(scene, camera);
+  blur(dark, glowB, 1, 0); blur(glowB, glowA, 0, 1); blur(glowA, glowB, 2, 0); blur(glowB, glowA, 0, 2);
+  showScene.children[0].material.uniforms.glow.value = 0.35 + 0.4 * flash.kick;
   renderer.setRenderTarget(null);
   renderer.render(showScene, quadCam);
   drawHud(t);

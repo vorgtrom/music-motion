@@ -96,8 +96,8 @@ const inkMat = opacity => new THREE.ShaderMaterial({ uniforms: { size: { value: 
     void main() {
       vec4 mv = modelViewMatrix * vec4(position, 1.);
       float near = smoothstep(-33.5, -26.5, mv.z), big = seed * seed * seed * seed;
-      gl_PointSize = size * (1.1 + 1.1 * near + 1.3 * big);
-      vA = opacity * (.35 + 1.1 * near) * (.6 + .8 * seed);
+      gl_PointSize = size * (.95 + .55 * near + .9 * big);
+      vA = opacity * (.3 + .9 * near) * (.55 + .7 * seed);
       gl_Position = projectionMatrix * mv;
     }`,
   fragmentShader: `varying float vA; void main() { gl_FragColor = vec4(vec3(vA * smoothstep(.55, .25, length(gl_PointCoord - .5))), 1.); }`,
@@ -107,7 +107,7 @@ const seeds = n => new THREE.BufferAttribute(Float32Array.from({ length: n }, rn
 const geo = new THREE.BufferGeometry();
 const pos = new Float32Array(S * PER * 3);
 geo.setAttribute("position", new THREE.BufferAttribute(pos, 3)); geo.setAttribute("seed", seeds(NDOTS));
-const spokeMat = inkMat(0.62);
+const spokeMat = inkMat(0.55);
 const group = new THREE.Group();
 group.add(new THREE.Points(geo, spokeMat));
 scene.add(group);
@@ -127,11 +127,12 @@ const showScene = quad(new THREE.ShaderMaterial({
   vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`,
   fragmentShader: `uniform sampler2D tDark; varying vec2 vUv;
     void main() {
-      float d = 1. - exp(-texture2D(tDark, vUv).r * 1.4);
+      float d = 1. - exp(-texture2D(tDark, vUv).r * 1.05);
       // charcoal ground; sparse dots read gold, where they pile up they burn to warm white
       vec3 bg = vec3(.082, .098, .106), gold = vec3(.83, .64, .30), white = vec3(.886, .875, .855);
-      vec3 col = mix(bg, gold, smoothstep(0., .35, d));
-      gl_FragColor = vec4(mix(col, white, smoothstep(.45, .95, d)), 1.);
+      vec3 deep = vec3(.42, .27, .10);
+      vec3 col = mix(mix(bg, deep, smoothstep(0., .16, d)), gold, smoothstep(.12, .42, d));
+      gl_FragColor = vec4(mix(col, white, smoothstep(.5, .92, d)), 1.);
     }`,
   depthTest: false, depthWrite: false,
 }));

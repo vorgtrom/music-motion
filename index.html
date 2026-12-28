@@ -149,14 +149,16 @@ const showScene = quad(new THREE.ShaderMaterial({
   vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`,
   fragmentShader: `uniform sampler2D tDark, tGlow; uniform float glow; varying vec2 vUv;
     void main() {
-      float d = 1. - exp(-texture2D(tDark, vUv).r * 1.05);
+      // dim the dots where the rulers and readouts sit, so the text stays readable
+      float clear = mix(.22, 1., smoothstep(.0, .10, vUv.y) * smoothstep(.0, .14, 1. - vUv.y));
+      float d = 1. - exp(-texture2D(tDark, vUv).r * 1.05 * clear);
       // charcoal ground; sparse dots read gold, where they pile up they burn to warm white
       vec3 bg = vec3(.082, .098, .106), gold = vec3(.83, .64, .30), white = vec3(.886, .875, .855);
       vec3 deep = vec3(.42, .27, .10);
       vec3 col = mix(mix(bg, deep, smoothstep(0., .16, d)), gold, smoothstep(.12, .42, d));
       col = mix(col, white, smoothstep(.5, .92, d));
       float g = 1. - exp(-texture2D(tGlow, vUv).r * 1.6);
-      gl_FragColor = vec4(col + vec3(.80, .50, .18) * g * glow * (1. - d * .6), 1.);
+      gl_FragColor = vec4(col + vec3(.80, .50, .18) * g * glow * clear * (1. - d * .6), 1.);
     }`,
   depthTest: false, depthWrite: false,
 }));

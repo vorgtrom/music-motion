@@ -424,7 +424,7 @@ function writeTargets() {
 const SHAPE_NAMES = Object.keys(SHAPES).map(s => s[0].toUpperCase() + s.slice(1));
 const STEMS = [["Hi-hats", "orbit", "hats"], ["Energy", "height", "energy"], ["Vocal", "lift", "vocal"], ["Keys", "rotation", "keys"],
                ["Kick", "breath", "kick"], ["Snare", "flip", "snare"], ["Beat", "clock", "beat"]];
-const INK = "#e2dfda", FAINT = "#3c4245", MID = "#7c8386";
+const GOLD = "#e8b258", INK = "#e2dfda", FAINT = "#3c4245", MID = "#7c8386";
 
 function drawHud(t) {
   const c = hud.getContext("2d"), W = hud.width, H = hud.height, d = ui;
@@ -497,11 +497,11 @@ function drawLanes(t) {
   STEMS.forEach(([label, role, key], r) => {
     const mid = top + r * lh + lh * 0.75;
     const level = key in data.env ? envAt(key, t) : flash[key];
-    c.fillStyle = `rgba(226,223,218,${0.15 + Math.min(1, level) * 0.85})`;
+    c.fillStyle = `rgba(232,178,88,${0.15 + Math.min(1, level) * 0.85})`;
     c.beginPath(); c.arc(26 * d, mid - 4 * d, 4 * d, 0, TAU); c.fill();
     c.fillStyle = INK; c.fillText(label, 40 * d, mid);
     c.fillStyle = MID; c.fillText("→ " + role, x0 - 100 * d, mid);
-    c.strokeStyle = c.fillStyle = INK;
+    c.strokeStyle = c.fillStyle = GOLD;
     if (key in data.env) {
       const e = data.env[key], stepN = Math.max(1, Math.floor(e.length / (x1 - x0)));
       c.beginPath();

@@ -162,8 +162,6 @@ const showScene = quad(new THREE.ShaderMaterial({
       // charcoal ground; sparse dots read gold, where they pile up they burn to warm white
       vec3 bg = vec3(.082, .098, .106), gold = vec3(.83, .64, .30), white = vec3(.886, .875, .855);
       vec3 deep = vec3(.42, .27, .10);
-      float aura = exp(-dot(vUv - .5, vUv - .5) * 9.);
-      bg += vec3(.055, .040, .022) * aura * (.5 + glow); // a faint warm light behind the shape, breathing with the kick
       vec3 col = mix(mix(bg, deep, smoothstep(0., .16, d)), gold, smoothstep(.12, .42, d));
       col = mix(col, white, smoothstep(.5, .92, d));
       float g = 1. - exp(-texture2D(tGlow, vUv).r * 1.6);
@@ -363,6 +361,7 @@ function step(t, dt) {
   azTarget += dt * (3 + 12 * H) * DEG;
   az = spring(camAz, azTarget, 2.5, 3, dt);
   el = spring(camEl, Math.min(86, Math.max(8, (SHAPE_EL[section.shape] ?? 60) - 15 + 30 * lift01)), 1.5, 2.4, dt);
+  for (const s of kicks) camZoom.v -= s * 1.1; // the camera leans in on every kick
   const h = spring(camZoom, 5.6 - bassCam * 0.6, 4, 4, dt), asp = camera.userData.aspect;
   Object.assign(camera, { left: -h * asp, right: h * asp, top: h, bottom: -h });
   camera.updateProjectionMatrix();

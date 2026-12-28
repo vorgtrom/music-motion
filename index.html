@@ -113,9 +113,18 @@ group.add(new THREE.Points(geo, spokeMat));
 scene.add(group);
 
 // faint dotted horizon circle, fixed in the world so the camera orbit reads as an ellipse
-const horizon = new Float32Array(240 * 3);
-for (let i = 0; i < 240; i++) horizon.set(radial(i / 240 * TAU, 4.9), i * 3);
-const hgeo = new THREE.BufferGeometry(); hgeo.setAttribute("position", new THREE.BufferAttribute(horizon, 3)); hgeo.setAttribute("seed", seeds(240));
+// it is also a dial of the last 8 beats: each short dash is as long as the music was loud at that moment
+const DIAL = 180, DASH = 7, horizon = new Float32Array(DIAL * DASH * 3);
+function writeDial(t) {
+  const span = 480 / (data.tempo || 120);
+  for (let i = 0; i < DIAL; i++) {
+    const ago = i / DIAL * span, a = -Math.PI / 2 - i / DIAL * TAU, e = t < ago ? 0 : envAt("energy", t - ago);
+    const len = Math.min(0.75, e * e * 0.55) * (1 - 0.75 * i / DIAL);
+    for (let j = 0; j < DASH; j++) horizon.set(radial(a, 4.9 + len * j / (DASH - 1)), (i * DASH + j) * 3);
+  }
+  hgeo.attributes.position.needsUpdate = true;
+}
+const hgeo = new THREE.BufferGeometry(); hgeo.setAttribute("position", new THREE.BufferAttribute(horizon, 3)); hgeo.setAttribute("seed", seeds(DIAL * DASH));
 const horizonMat = inkMat(0.4);
 scene.add(new THREE.Points(hgeo, horizonMat));
 
@@ -315,6 +324,7 @@ function step(t, dt) {
   rotY += dt * (0.02 + keys * 0.15);
   group.rotation.set(flip.x, rotY + tick.x, 0);
 
+  writeDial(t);
   writeTargets();
   const morphing = sinceMorph < 0.65 + MORPH;
   for (let n = 0; n < NDOTS; n++) {

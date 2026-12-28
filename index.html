@@ -80,7 +80,7 @@ for (let n = 0; n < S * K; n++) { along[n] = rnd(); flowRate[n] = 0.5 + rnd(); j
 const delay = new Float32Array(NDOTS), sdir = new Float32Array(NDOTS * 3), sfar = new Float32Array(NDOTS);
 for (let n = 0; n < NDOTS; n++) {
   sfar[n] = rnd() ** 3 * 1.6; // most dots barely move, a few fly far
-  delay[n] = Math.floor(n / PER) / S * 0.25 + rnd() * 0.4;
+  delay[n] = Math.floor(n / PER) / S * 0.5 + rnd() ** 2 * 0.15;
   const th = rnd() * TAU, ph = Math.acos(2 * rnd() - 1), r = 0.3 + rnd();
   sdir.set([Math.sin(ph) * Math.cos(th) * r, Math.cos(ph) * r * 0.5, Math.sin(ph) * Math.sin(th) * r], n * 3);
 }

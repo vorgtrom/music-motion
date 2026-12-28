@@ -61,12 +61,12 @@ const SHAPES = {
   burst(i) { const [r1, r2, r3] = spokeRand[i], th = r1 * TAU, ph = Math.acos(2 * r2 - 1);
     const d = v3(Math.sin(ph) * Math.cos(th), Math.cos(ph) * 0.8, Math.sin(ph) * Math.sin(th));
     return [d.map(c => c * 0.5), d.map(c => c * (1.6 + r3 * 2.4)), 0]; },
-  crown(i) { const a = i / S * TAU, l = i % 2 ? 2.3 : 1.2, c = Math.cos(62 * DEG), s = Math.sin(62 * DEG);
-    const p = radial(a, 1.4); return [p, [p[0] + Math.cos(a) * c * l, s * l, p[2] + Math.sin(a) * c * l], 0]; },
+  crown(i) { const a = i / S * TAU, l = i % 4 ? (i % 2 ? 2 : 2.7) : 3.8, c = Math.cos(62 * DEG), s = Math.sin(62 * DEG); // tall, short, middle, short points
+    const p = radial(a, 2, -1.5); return [p, [p[0] + Math.cos(a) * c * l, s * l, p[2] + Math.sin(a) * c * l], 0]; },
   string(i) { const a = i / S * TAU; return [radial(a, 3.4), radial(a * 3 + Math.PI / S, 3.4), 0]; },
 };
 // how many spokes each shape uses (the rest retract), and the camera elevation it reads best at
-const SHAPE_COUNT = { ring: 64, spiral: 128, fan: 128, tower: 96, burst: 72, crown: 64, string: 128 };
+const SHAPE_COUNT = { ring: 64, spiral: 128, fan: 128, tower: 96, burst: 72, crown: 128, string: 128 };
 const SHAPE_EL = { ring: 78, spiral: 55, fan: 42, tower: 22, burst: 50, crown: 26, string: 62 };
 const shapeEnds = {};
 for (const [name, fn] of Object.entries(SHAPES)) shapeEnds[name] = Array.from({ length: S }, (_, i) => fn(i));
